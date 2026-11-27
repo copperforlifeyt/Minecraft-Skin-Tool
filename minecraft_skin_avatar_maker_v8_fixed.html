@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minecraft Skin Avatar Maker</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#18191b;color:#f1f1f1;font-family:system-ui,Segoe UI,Arial,sans-serif}
+.wrap{max-width:1050px;margin:25px auto;padding:18px;display:grid;grid-template-columns:340px 1fr;gap:20px}
+.card{background:#292a2e;border:1px solid #44464b;border-radius:15px;padding:20px}
+h1{margin:0 0 7px;font-size:25px}
+p{color:#b8b8bb;line-height:1.45}
+label{display:block;margin:16px 0 6px;font-weight:700}
+input[type=file],input[type=text],select{width:100%;padding:11px;border:1px solid #555;background:#17181a;color:#fff;border-radius:8px;font:inherit}
+button{border:0;border-radius:9px;padding:11px 14px;background:#ff7447;color:#111;font-weight:800;cursor:pointer;font:inherit}
+button.secondary{background:#484a50;color:white}
+.row{display:flex;gap:8px;margin-top:12px}.row>*{flex:1}
+.check{font-weight:500;display:flex;align-items:center;gap:9px}.check input{width:18px;height:18px}
+#drop{margin-top:9px;padding:18px;text-align:center;border:2px dashed #555;border-radius:9px;color:#aaa}
+#drop.drag{border-color:#ff7447;color:#fff}
+#status{margin-top:13px;min-height:20px;font-size:13px;color:#aaa}
+.small{font-size:12px;color:#929397}
+.preview{display:flex;align-items:center;justify-content:center;min-height:650px;
+background-color:#777;
+background-image:linear-gradient(45deg,#888 25%,transparent 25%),linear-gradient(-45deg,#888 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#888 75%),linear-gradient(-45deg,transparent 75%,#888 75%);
+background-size:32px 32px;background-position:0 0,0 16px,16px -16px,-16px 0}
+canvas{width:min(600px,100%);height:auto;image-rendering:pixelated}
+@media(max-width:800px){.wrap{grid-template-columns:1fr}.preview{min-height:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="card">
+<h1>Minecraft Skin → Avatar</h1>
+<p>Upload a Minecraft skin directly. <b>You do not need a username.</b></p>
+
+<label>Skin file</label>
+<input id="file" type="file" accept="image/png,image/*,.png">
+<div id="drop">Drag a Minecraft skin PNG here</div>
+
+<label>Username (optional)</label>
+<input id="username" type="text" placeholder="Java username">
+<div class="row"><button id="lookup">Get Skin</button></div>
+
+<label>Skin format</label>
+<select id="format">
+<option value="auto">Auto detect</option>
+<option value="modern">Modern 64×64 / 128×128</option>
+<option value="legacy">Legacy 64×32</option>
+</select>
+
+<label>Avatar</label>
+<select id="style">
+<option value="full">Full body</option>
+<option value="bust">Bust</option>
+<option value="head">Head</option>
+</select>
+
+<label>Arm type</label>
+<select id="arms">
+<option value="classic">Classic (Steve)</option>
+<option value="slim">Slim (Alex)</option>
+<option value="auto">Auto / use skin</option>
+</select>
+
+<label class="check"><input id="overlay" type="checkbox" checked> Include hair, hat, jacket, sleeves</label>
+
+<label>Keep one half</label>
+<select id="split">
+<option value="none">Show whole avatar</option>
+<option value="top">Top — remove bottom half</option>
+<option value="bottom">Bottom — remove top half</option>
+<option value="left">Left — remove right half</option>
+<option value="right">Right — remove left half</option>
+</select>
+<div class="small">The removed half becomes transparent. The canvas and downloaded PNG stay 500×500.</div>
+
+<div class="row">
+<button id="download">Download 500×500 PNG</button>
+<button id="clear" class="secondary">Clear</button>
+</div>
+
+<div id="status">Ready — choose a skin PNG.</div>
+<p class="small">The checkerboard is only the preview. The downloaded PNG is transparent and exactly 500×500 pixels.</p>
+</div>
+
+<div class="card preview"><canvas id="canvas" width="500" height="500"></canvas></div>
+</div>
+
+<script>
+"use strict";
+
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
+ctx.imageSmoothingEnabled=false;
+let skin=null, skinW=0, skinH=0, skinScale=1, legacy=false;
+
+function status(t,bad=false){
+ const e=document.getElementById("status");
+ e.textContent=t;
+ e.style.color=bad?"#ff8b78":"#aaa";
+}
+
+function readFile(file){
+ if(!file)return;
+ if(!file.name.toLowerCase().endsWith(".png") && file.type!=="image/png"){
+   status("Please choose a PNG Minecraft skin.",true); return;
+ }
+ const reader=new FileReader();
+ reader.onload=()=>{
+   const im=new Image();
+   im.onload=()=>{
+     skin=im; skinW=im.naturalWidth; skinH=im.naturalHeight;
+     const forced=document.getElementById("format").value;
+     legacy=(forced==="legacy" || (forced==="auto" && skinW===64 && skinH===32));
+     if(!legacy && skinW!==skinH){
+       status("Skin must be 64×64, 128×128, or legacy 64×32.",true); return;
+     }
+     if(legacy && !(skinW===64&&skinH===32)){
+       status("Legacy skins must be 64×32.",true); return;
+     }
+     if(!legacy && skinW!==64 && skinW!==128){
+       status("Skin must be 64×64, 128×128, or legacy 64×32.",true); return;
+     }
+     skinScale=skinW/64;
+     render();
+     status("Skin loaded successfully!");
+   };
+   im.onerror=()=>status("That PNG could not be read.",true);
+   im.src=reader.result;
+ };
+ reader.onerror=()=>status("Could not read that file.",true);
+ reader.readAsDataURL(file);
+}
+
+function crop(sx,sy,sw,sh,dx,dy,dw,dh){
+ ctx.drawImage(skin,sx*skinScale,sy*skinScale,sw*skinScale,sh*skinScale,
+                    Math.round(dx),Math.round(dy),Math.round(dw),Math.round(dh));
+}
+
+function piece(base, overlay, dx,dy,dw,dh){
+ crop(base[0],base[1],base[2],base[3],dx,dy,dw,dh);
+ if(document.getElementById("overlay").checked && overlay && !legacy)
+   crop(overlay[0],overlay[1],overlay[2],overlay[3],dx,dy,dw,dh);
+}
+
+function renderBase(){
+  ctx.clearRect(0,0,500,500);
+  if(!skin)return;
+
+  const style=document.getElementById("style").value;
+  const armChoice=document.getElementById("arms").value;
+  const slim=armChoice==="slim";
+
+  /*
+    The bust is deliberately ONLY:
+      HEAD
+      LEFT/RIGHT ARM
+      TORSO
+    It ends at the bottom of the torso/waist — no legs are drawn.
+  */
+
+  if(style==="head"){
+    piece([8,8,8,8],[40,8,8,8],75,75,350,350);
+    return;
+  }
+
+  if(style==="bust"){
+    // Exactly 500px from the top of the head to the bottom of the arms/torso.
+    // The bottom 4 Minecraft skin pixels are cropped.
+    const unit=500/16;
+    const head=8*unit;
+    const bodyH=8*unit;
+    const bodyW=8*unit;
+    const armW=(slim?3:4)*unit;
+    const totalW=armW+bodyW+armW;
+    const left=(500-totalW)/2;
+    const top=0;
+    const bodyY=head;
+
+    const rightArmBase=[44,20,slim?3:4,8];
+    const leftArmBase=[36,52,slim?3:4,8];
+    const rightArmOver=[44,36,slim?3:4,8];
+    const leftArmOver=[52,52,slim?3:4,8];
+
+    piece(rightArmBase,rightArmOver,left,bodyY,armW,bodyH);
+    piece([20,20,8,8],[20,36,8,8],left+armW,bodyY,bodyW,bodyH);
+    piece(leftArmBase,leftArmOver,left+armW+bodyW,bodyY,armW,bodyH);
+    piece([8,8,8,8],[40,8,8,8],left+armW,top,head,head);
+
+    return;
+  }
+  // Full body
+  const head=144, bodyW=144, bodyH=216, legW=72;
+  const armW=slim?54:72;
+  const totalW=armW+bodyW+armW;
+  const left=(500-totalW)/2;
+  const totalHeight=head+bodyH+bodyH;
+  const top=Math.max(8,(500-totalHeight)/2);
+  const bodyY=top+head;
+  const legY=bodyY+bodyH;
+
+  piece([44,20,slim?3:4,12],[44,36,slim?3:4,12],left,bodyY,armW,bodyH);
+  piece([20,20,8,12],[20,36,8,12],left+armW,bodyY,bodyW,bodyH);
+  piece([36,52,slim?3:4,12],[52,52,slim?3:4,12],left+armW+bodyW,bodyY,armW,bodyH);
+  piece([8,8,8,8],[40,8,8,8],left+armW,top,head,head);
+  piece([4,20,4,12],[4,36,4,12],left+armW,legY,legW,bodyH);
+  piece([20,52,4,12],[4,52,4,12],left+armW+legW,legY,legW,bodyH);
+}
+
+function render(){
+  renderBase();
+  applySplit();
+}
+
+function applySplit(){
+  const mode=document.getElementById("split").value;
+  if(mode==="top"){
+    ctx.clearRect(0,250,500,250);
+  } else if(mode==="bottom"){
+    ctx.clearRect(0,0,500,250);
+  } else if(mode==="left"){
+    ctx.clearRect(250,0,250,500);
+  } else if(mode==="right"){
+    ctx.clearRect(0,0,250,500);
+  }
+}
+
+document.getElementById("file").addEventListener("change",e=>readFile(e.target.files[0]));
+
+const drop=document.getElementById("drop");
+drop.addEventListener("dragover",e=>{e.preventDefault();drop.classList.add("drag")});
+drop.addEventListener("dragleave",()=>drop.classList.remove("drag"));
+drop.addEventListener("drop",e=>{
+ e.preventDefault();drop.classList.remove("drag");readFile(e.dataTransfer.files[0]);
+});
+
+["format","style","arms","overlay","split"].forEach(id=>{
+ document.getElementById(id).addEventListener("change",()=>{
+   if(skin && id==="format"){
+     // Re-evaluate the existing image when changing format.
+     legacy=document.getElementById("format").value==="legacy" ||
+       (document.getElementById("format").value==="auto" && skinW===64 && skinH===32);
+     skinScale=skinW/64;
+   }
+   render();
+ });
+});
+
+document.getElementById("clear").addEventListener("click",()=>{
+ skin=null;ctx.clearRect(0,0,500,500);document.getElementById("file").value="";
+ status("Ready — choose a skin PNG.");
+});
+
+document.getElementById("download").addEventListener("click",()=>{
+ if(!skin){status("Upload a skin first.",true);return}
+ const a=document.createElement("a");
+ a.download="minecraft-avatar-500x500.png";
+ a.href=canvas.toDataURL("image/png");
+ a.click();
+ status("Downloaded a transparent 500×500 PNG!");
+});
+
+// Username lookup: use a direct skin image service. If the browser blocks it,
+// the tool tells the user to upload the skin instead rather than pretending it worked.
+document.getElementById("lookup").addEventListener("click",()=>{
+ const name=document.getElementById("username").value.trim();
+ if(!name){status("Username is optional. Upload a skin PNG instead.",true);return}
+ status("Looking up skin…");
+ const im=new Image();
+ im.crossOrigin="anonymous";
+ im.onload=()=>{
+   if(im.naturalWidth<64 || im.naturalHeight<32){status("That username did not return a Minecraft skin.",true);return}
+   skin=im;skinW=im.naturalWidth;skinH=im.naturalHeight;
+   legacy=(skinH===32);skinScale=skinW/64;
+   render();status("Username skin loaded!");
+ };
+ im.onerror=()=>{
+   status("Username lookup is unavailable for this browser. Uploading the skin PNG will still work.",true);
+ };
+ im.src="https://minotar.net/skin/"+encodeURIComponent(name);
+});
+</script>
+</body>
+</html>
